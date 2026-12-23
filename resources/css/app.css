@@ -4,6 +4,7 @@
 @import '@photo-sphere-viewer/core/index.css';
 @import '@photo-sphere-viewer/markers-plugin/index.css';
 @import '@photo-sphere-viewer/compass-plugin/index.css';
+@import './assistant.css';
 
 /* ------------------------------------------------------------------ *
  |  Design tokens

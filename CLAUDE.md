@@ -1240,6 +1240,54 @@ records conventions that are easy to break.
 - Reading a thread only clears what the *other* side wrote; a page can therefore
   refresh its own badge without erasing what it never saw.
 
+## Assistant
+
+- Two brains, one toolbox. `LanguageModel` (a tool loop against any
+  chat-completions endpoint) and `LocalAnalyst` (rules and statistics, no
+  network) both work through `App\Services\Assistant\Toolbox`, so a new
+  capability is a new tool there, not a branch in one of them.
+- Tools only read. What leads to a write — a maintenance request, a report —
+  returns a card, a person presses its button, and the ordinary endpoint behind
+  it checks the ability again. Never add a tool that moves a gate, edits a
+  threshold or closes an alert: its arguments come from a language model.
+- `definitions()` is what the account may do and `run()` refuses anything that
+  was not offered. Arguments are untrusted: stations and parameters resolve
+  against the catalogue, dates have to parse, numbers are clamped.
+- Always stream from the model, even where a whole reply would do: the gateway
+  answers 502 otherwise. The first characters of a reply are held back because
+  DeepSeek now and then writes a tool call into the text ("<｜DSML｜").
+- It is honest on purpose. Asked whether the readings are real it says they are
+  simulated (`assistant.simulated`), and the panel says when no language model
+  is behind an answer. Do not soften either to make a demo look better.
+- The model is told the reader's role, never their name.
+- `POST /api/assistant/chat` is a stream of small events, listed on
+  `AssistantController`. Which tool ran and with what arguments stays on the
+  server (`send()` drops them).
+- The conversation lives in `assistant_messages`; the browser keeps only its id.
+  The store reads that back through `whenPageIsActive`, because a prerendered
+  page was built before the last question was asked.
+- Model text reaches the page through `renderMarkdown()` alone, which escapes
+  first and lets through links to this site only. Nothing else may be put in
+  `x-html`: Alpine runs what it finds there. A tag with an attribute is set
+  aside (`hold`) as soon as it is made; a pattern that can still see one can
+  break out of it.
+- It must never sound safer than the dam is. The worst thing known decides the
+  verdict wherever it was measured, a level that falls has limits too, and a
+  logger that went quiet is offline (`Instruments::online()`; nothing else in
+  the app takes a silent station off `is_online`).
+- An answer has `assistant.model.timeout` seconds in all. Keep that below the
+  web server's own limit, which ends the request and loses what was said.
+- `assistant.css` is not in a layer, so a Tailwind utility loses to it. Put the
+  exception in that file.
+- Every question the panel offers must be answerable without the model. A test
+  asks them all, and all the ones those answers offer.
+- `phpunit.xml` pins the driver to `local`. Fake the endpoint with `Http::fake`
+  when a test needs a model; none may reach the one in somebody's `.env`.
+- The simulator has to survive somebody who knows dams. A parameter that is
+  another view of an existing one goes into `ReadingSimulator::KIN`; one that
+  follows rain or the reservoir gets a pace in `RESPONSE`. Seeded warnings are
+  read off the seeded readings, never typed in.
+
 ## Assets
 
 - The browser icon is the ministry logo, scaled by `tools/build_favicon.py`

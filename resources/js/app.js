@@ -5,6 +5,7 @@ import { disposeChart, resizeCharts, seriesChart, sparkline } from './lib/charts
 import { iconSvg } from './lib/icons.js';
 import mapStage from './components/map-stage.js';
 import twinSphere from './components/twin-sphere.js';
+import registerAssistant from './components/assistant.js';
 
 /* ------------------------------------------------------------------ *
  |  Stores
@@ -1075,6 +1076,7 @@ Alpine.directive('sheen', (element) => {
 
 Alpine.data('mapStage', mapStage);
 Alpine.data('twinSphere', twinSphere);
+registerAssistant(Alpine, { whenPageIsActive });
 
 Alpine.data('metricSpark', (metricKey) => ({
     chart: null,

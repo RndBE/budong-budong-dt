@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AccessController;
 use App\Http\Controllers\Api\AlertController;
+use App\Http\Controllers\Api\AssistantController;
 use App\Http\Controllers\Api\DashboardDataController;
 use App\Http\Controllers\Api\EnvironmentController;
 use App\Http\Controllers\Api\IngestController;
@@ -95,5 +96,17 @@ Route::middleware('auth')->group(function () {
         Route::get('/settings', [SettingController::class, 'index'])->name('settings.index');
         Route::post('/settings', [SettingController::class, 'store'])->middleware('can:thresholds.edit')->name('settings.store');
         Route::post('/dashboard/layout', [SettingController::class, 'dashboard'])->middleware('can:dashboard.arrange')->name('dashboard.layout');
+
+        /*
+        | The assistant reads what any signed-in account can already read, so
+        | it needs no ability of its own; its tools check the ones that apply.
+        */
+        Route::prefix('assistant')->name('assistant.')->group(function () {
+            Route::post('/chat', [AssistantController::class, 'chat'])->middleware('throttle:assistant')->name('chat');
+            Route::get('/conversations', [AssistantController::class, 'index'])->name('index');
+            Route::get('/conversations/{conversation}', [AssistantController::class, 'show'])->whereUuid('conversation')->name('show');
+            Route::delete('/conversations/{conversation}', [AssistantController::class, 'destroy'])->whereUuid('conversation')->name('destroy');
+            Route::get('/csv', [AssistantController::class, 'csv'])->name('csv');
+        });
     });
 });

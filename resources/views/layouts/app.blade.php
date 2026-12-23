@@ -62,6 +62,7 @@
      :class="{
          'app-frame--rail-compact': compact,
          'app-frame--panel-collapsed': panelCollapsed,
+         'app-frame--assistant': $store.assistant.open && !$store.assistant.wide,
      }"
      x-data="{
          panelOpen: false,
@@ -79,7 +80,20 @@
          },
      }"
      x-init="$store.site.start(@js($boot), @js($dashboard ?? null), @js($hasPanel))"
+     x-effect="if ($store.assistant.open) panelOpen = false"
      @keydown.escape.window="panelOpen = false">
+
+    {{-- An assistant left open on the last page already has its column on this
+         one. Set before the first paint: the scripts arrive after it, and the
+         whole page would be drawn wide and then squeezed on every click. --}}
+    <script>
+        try {
+            const kept = JSON.parse(sessionStorage.getItem('assistant') ?? '{}');
+            if (kept.open && !kept.wide && innerWidth >= 1280) {
+                document.currentScript.parentElement.classList.add('app-frame--assistant');
+            }
+        } catch {}
+    </script>
 
     {{-- Stage: time-of-day map render, 3D twin, or the 360 panorama. --}}
     @yield('stage')
@@ -119,13 +133,15 @@
              style="right: var(--gap); top: var(--header-h); bottom: var(--gap); width: var(--panel-w-open);
                     container-type: inline-size; container-name: panel;
                     transition: transform 320ms cubic-bezier(.4, 0, .2, 1), opacity 220ms linear"
-             {{-- Folded away means out of the tab order too, not just off-screen. --}}
-             :inert="panelCollapsed"
-             :aria-hidden="panelCollapsed"
+             {{-- Folded away means out of the tab order too, not just off-screen;
+                  so does standing underneath the assistant. --}}
+             :inert="panelCollapsed || $store.assistant.open"
+             :aria-hidden="panelCollapsed || $store.assistant.open"
              :class="{
                  'max-xl:translate-x-0': panelOpen,
                  'max-xl:translate-x-[calc(100%+28px)]': !panelOpen,
                  'xl:translate-x-[calc(100%+var(--gap))] xl:opacity-0': panelCollapsed,
+                 'xl:invisible': $store.assistant.open,
              }">
         @yield('panel')
     </section>
@@ -143,6 +159,8 @@
     @endif
 
     @yield('stage-controls')
+
+    @include('partials.assistant')
 </div>
 
 {{-- A click that waits on the server has to show it landed. --}}

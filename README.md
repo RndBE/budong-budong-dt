@@ -22,6 +22,58 @@ panorama dengan Photo Sphere Viewer, dan grafik dengan ECharts.
 | **Peringatan** (`/peringatan`) | Riwayat pelampauan ambang; bisa ditinjau dan diselesaikan. |
 | **Laporan** (`/laporan`) | Bangkitkan laporan PDF (dompdf) atau CSV data mentah, lalu unduh. |
 | **Pengaturan** (`/pengaturan`) | Kunci fase latar peta, lihat identitas bendungan, ubah ambang batas tiap parameter, dan lihat cara menyambung telemetri. |
+| **Asisten AI** (tombol waduk di header, semua halaman) | Tanya jawab tentang bendungan dengan bahasa sehari-hari; jawabannya membawa grafik, kartu stasiun 360°, CSV, laporan, dan draf tiket perawatan. |
+
+### Asisten AI
+
+Tombol bergambar waduk di header (isinya setinggi muka air sekarang) membuka
+panel percakapan di sisi kanan. Di layar 1280 px ke atas halaman bergeser memberi
+tempat, di bawah itu panel melayang, dan di ponsel panel memenuhi layar.
+
+Asisten tahu halaman apa yang sedang dibuka, jadi "kenapa ini naik?" di panorama
+piezometer berarti tekanan air pori. Yang bisa ditanyakan antara lain:
+
+- kondisi bendungan, serah terima shift, peringatan dan tindak lanjutnya;
+- tren, perbandingan periode, dan penyebab (korelasi beserta jedanya terhadap
+  hujan, muka air, inflow, dan bukaan pintu);
+- jarak ke ambang dan skenario "kalau hujan 100 mm" atau "kalau pintu dibuka
+  60 cm";
+- lokasi alat, unduhan CSV, laporan PDF, dan draf permintaan perawatan.
+
+**Asisten hanya membaca.** Tidak ada perintah yang bisa menggerakkan pintu,
+mengubah ambang, atau menutup peringatan. Tiket dan laporan disiapkan sebagai
+kartu; baru terjadi setelah pengguna menekan tombolnya, dan hak aksesnya
+diperiksa lagi saat itu.
+
+Ada dua mesin yang memakai alat baca yang sama
+(`app/Services/Assistant/Toolbox.php`):
+
+| Mesin | Kapan | Cara kerja |
+|---|---|---|
+| Model bahasa | tiga setelan `ASSISTANT_*` di bawah terisi | Model memilih sendiri data yang perlu dibaca, lalu menulis jawabannya. |
+| Analis bawaan | setelan kosong, atau model tidak bisa dihubungi | Aturan dan statistik di server ini, tanpa jaringan. Panel menulis "Mode lokal, tanpa model bahasa". |
+
+```dotenv
+ASSISTANT_DRIVER=auto          # auto | model | local
+ASSISTANT_BASE_URL=            # endpoint berprotokol OpenAI chat-completions
+ASSISTANT_API_KEY=             # jangan pernah di-commit
+ASSISTANT_MODEL=
+ASSISTANT_DATA_SIMULATED=true  # ubah ke false begitu logger asli mengirim data
+```
+
+Selama bacaan masih dari simulator, asisten tidak mengulang-ulang hal itu, tetapi
+menjawab jujur bila ditanya apakah datanya asli. Ke model bahasa hanya dikirim
+peran penanya, bukan namanya. Pertanyaan dibatasi 30 per 10 menit per akun
+(`config/assistant.php`), dan percakapan tersimpan per akun di
+`assistant_messages`.
+
+Instalasi yang sudah berjalan cukup menambah tabelnya, lalu mengisi ulang data
+demo supaya memakai simulator terbaru:
+
+```bash
+php artisan migrate
+php artisan db:seed --class=ReadingSeeder   # menghapus lalu membuat ulang sensor_readings
+```
 
 ### Latar bendungan mengikuti jam asli
 
@@ -463,6 +515,9 @@ php artisan migrate --seed
 > Perhatikan: pada koneksi `sqlite`, nilai `DB_DATABASE` dibaca sebagai **nama
 > berkas**, bukan nama skema. Jadi `DB_DATABASE=budong_budong_dt` membuat berkas
 > `budong_budong_dt` di akar proyek — bukan memakai database MySQL bernama sama.
+>
+> Pakai juga `CACHE_STORE=file`. Cache di dalam berkas SQLite yang sama membuat
+> beberapa permintaan serentak saling mengunci ("database is locked").
 
 ### Jalankan aplikasi
 
@@ -483,6 +538,14 @@ administrator.
 
 Untuk pengembangan frontend: `npm run dev` (Vite HMR) berdampingan dengan
 `php artisan serve`.
+
+`php artisan serve` melayani satu permintaan pada satu waktu, jadi halaman lain
+ikut menunggu selama asisten menulis jawaban. Untuk demo, jalankan beberapa
+pekerja (tidak didukung di Windows):
+
+```bash
+PHP_CLI_SERVER_WORKERS=6 php artisan serve --no-reload
+```
 
 ---
 
@@ -651,7 +714,8 @@ Perintah ini terjadwal tiap 5 menit di `routes/console.php`; hapus jadwalnya
 begitu perangkat asli sudah mengirim data. Nilai sintetis dibuat oleh
 `ReadingSimulator` sebagai fungsi murni dari (parameter, waktu) — termasuk
 kejadian hujan yang ikut menaikkan inflow, tekanan air pori, rembesan, dan
-kekeruhan.
+kekeruhan. Tiap bagian menanggapi hujan dengan kecepatannya sendiri: sungai dalam
+hitungan jam, waduk sekitar sehari, air di dalam timbunan paling lambat.
 
 **2. Tarik dari API logger.**
 
@@ -702,6 +766,10 @@ Semua di bawah sesi login (`/api/...`):
 | GET/POST | `/api/maintenance`, `/api/maintenance/{id}/status` | perawatan |
 | GET/POST | `/api/reports`, `/api/reports/{id}/download` | laporan |
 | GET/POST | `/api/settings` | preferensi tampilan & ambang batas |
+| POST | `/api/assistant/chat` | bertanya ke asisten; balasan mengalir sebagai `text/event-stream` |
+| GET | `/api/assistant/conversations`, `/api/assistant/conversations/{id}` | percakapan milik akun ini |
+| DELETE | `/api/assistant/conversations/{id}` | hapus satu percakapan |
+| GET | `/api/assistant/csv?seri=&awal=&akhir=` | data di balik tombol "Unduh CSV" |
 
 Endpoint yang menulis dijaga hak akses: `stations.move` untuk ketiga endpoint
 posisi penanda dan hotspot, `alerts.handle` untuk peringatan, `maintenance.*` untuk desk
@@ -733,6 +801,8 @@ Interval polling browser diatur di `config/dam.php` (`refresh`).
   manual (`meta.places`). Sudutnya bisa digeser dari
   panggung; seeder hanya menulis sudut saat baris dibuat, jadi penempatan hasil
   geser tidak hilang saat `db:seed` dijalankan lagi.
+- `assistant_messages` — percakapan dengan asisten per akun: pertanyaan, jawaban,
+  serta langkah, kartu, dan sumber yang tampil bersamanya.
 - `alerts`, `maintenance_tasks`, `reports`, `settings`, `users`.
 
 Ambang batas menentukan status (`normal`, `waspada`, `siaga`, `bahaya`) yang
@@ -751,6 +821,7 @@ app/
     MonitoringService.php   perakit seluruh payload dashboard
     AlertEvaluator.php      ambang batas → tabel alerts
     ReportBuilder.php       PDF/CSV
+    Assistant/              asisten: alat baca, model bahasa, analis bawaan
     Telemetry/              kontrak + driver database/http + simulator
     Weather/                stasiun AWR atau API luar
   Support/SolarClock.php    posisi matahari & pemilihan scene
@@ -823,5 +894,10 @@ php artisan test
 ```
 
 Mencakup payload `/api/environment`, `/api/dashboard`, `/api/stations`,
-alur ingest perangkat (termasuk peringatan terbentuk dan selesai otomatis), dan
-autentikasi.
+alur ingest perangkat (termasuk peringatan terbentuk dan selesai otomatis),
+autentikasi, dan asisten. Tidak ada tes yang menghubungi model bahasa sungguhan:
+`phpunit.xml` mengunci `ASSISTANT_DRIVER=local`.
+
+```bash
+node --test tests/js   # perender markdown jawaban asisten
+```

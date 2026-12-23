@@ -167,9 +167,17 @@
             </div>
         @endif
 
-        <button type="button" class="glass glass--chip glass-button size-11" title="Bantuan" aria-label="Bantuan"
-                x-data @click="$dispatch('open-help')">
-            <x-icon name="help" class="size-5"/>
+        {{-- The assistant. It stands where a help button used to that opened
+             nothing, so the row is as wide as it was; the word beside the mark
+             only appears where the header has the room for it. --}}
+        <button type="button" id="assistant-launcher"
+                class="glass glass--chip glass-button h-11 w-11 min-[1680px]:w-auto min-[1680px]:gap-2.5 min-[1680px]:pr-4 min-[1680px]:pl-2.5"
+                :class="$store.assistant.open && 'ring-1 ring-brand-400/60'"
+                title="{{ config('assistant.name') }}" aria-label="{{ config('assistant.name') }}"
+                aria-controls="assistant" x-data :aria-expanded="$store.assistant.open"
+                @click="$store.assistant.toggle()">
+            <x-reservoir class="size-7"/>
+            <span class="text-[13px] font-semibold text-white max-[1679px]:hidden">Tanya asisten</span>
         </button>
 
         <div class="relative max-sm:hidden" x-data="{ open: false }" @click.outside="open = false">

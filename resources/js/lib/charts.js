@@ -249,11 +249,12 @@ export async function seriesChart(element, datasets, options = {}) {
             animationEasingUpdate: 'cubicInOut',
             // A card in the grid is a fifth the height of the detail chart, so
             // it cannot spend 44px on a zoom slider it does not have.
-            grid: options.compact
+            grid: options.grid ?? (options.compact
                 ? { top: 16, right: 12, bottom: 22, left: 44 }
-                : { top: 28, right: 18, bottom: 44, left: 52 },
+                : { top: 28, right: 18, bottom: 44, left: 52 }),
             legend: {
-                show: datasets.length > 1,
+                // A caller that prints its own legend turns this one off.
+                show: datasets.length > 1 && options.legend !== false,
                 top: 0,
                 right: 0,
                 textStyle: { color: '#9db4cc', fontSize: 11 },

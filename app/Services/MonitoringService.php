@@ -277,6 +277,7 @@ class MonitoringService
                 'code' => $dam->code,
                 'name' => $dam->name,
                 'authority' => $dam->authority,
+                'minimum_water_level' => $dam->minimum_water_level,
                 'normal_water_level' => $dam->normal_water_level,
                 'flood_water_level' => $dam->flood_water_level,
                 'crest_elevation' => $dam->crest_elevation,
@@ -1550,7 +1551,7 @@ class MonitoringService
         ];
     }
 
-    private function stationStatus(SensorStation $station, array $readings): string
+    public function stationStatus(SensorStation $station, array $readings): string
     {
         if (! $station->is_online) {
             return 'offline';
@@ -1611,7 +1612,7 @@ class MonitoringService
             : $localised->format('H:i');
     }
 
-    private function formatValue(float $value, SensorMetric $metric, bool $withUnit = true): string
+    public function formatValue(float $value, SensorMetric $metric, bool $withUnit = true): string
     {
         $formatted = number_format($value, $metric->decimals, ',', '.');
 
@@ -1632,7 +1633,7 @@ class MonitoringService
         return [$from, $to];
     }
 
-    private function typeLabel(string $type): string
+    public function typeLabel(string $type): string
     {
         return [
             'water_level' => 'Muka Air / AWLR',
@@ -1668,7 +1669,7 @@ class MonitoringService
     }
 
     /** WIB / WITA / WIT depending on the site's UTC offset. */
-    private function zoneLabel(CarbonInterface $moment): string
+    public function zoneLabel(CarbonInterface $moment): string
     {
         return match ((int) round($moment->utcOffset() / 60)) {
             7 => 'WIB',

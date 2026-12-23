@@ -29,7 +29,7 @@
 
     <div class="chrome-scale chrome-slide scroll-y absolute z-20 pr-1.5 max-sm:!bottom-[var(--stage-bottom)]"
          style="top: var(--stage-top); bottom: var(--gap); left: var(--stage-left);
-                right: {{ $wide ? 'var(--gap)' : 'var(--stage-right)' }}">
+                right: {{ $wide ? 'var(--page-right)' : 'var(--stage-right)' }}">
         @if ($title)
             <div class="page-head mb-3.5 flex flex-wrap items-end justify-between gap-4 max-sm:gap-2">
                 <div>
