@@ -48,7 +48,8 @@ class ReportBuilder
 
         $alerts = Alert::query()
             ->where('dam_id', $dam->id)
-            ->whereBetween('triggered_at', [$from, $to])
+            // The days are the dam's; the column is UTC.
+            ->whereBetween('triggered_at', [$from->utc(), $to->utc()])
             ->with('station:id,code,name')
             ->orderByDesc('triggered_at')
             ->get();
@@ -112,9 +113,9 @@ class ReportBuilder
 
         SensorReading::query()
             ->whereIn('sensor_station_id', $stations->pluck('id'))
-            ->whereBetween('recorded_at', [$from, $to])
+            ->whereBetween('recorded_at', [$from->utc(), $to->utc()])
             ->orderBy('recorded_at')
-            ->chunk(2000, function ($readings) use ($handle, $labels) {
+            ->chunk(2000, function ($readings) use ($handle, $labels, $from) {
                 foreach ($readings as $reading) {
                     $label = $labels["{$reading->sensor_station_id}:{$reading->metric_key}"] ?? null;
                     if (! $label) {
@@ -128,7 +129,7 @@ class ReportBuilder
                         $label[3],
                         $reading->value,
                         $reading->quality,
-                        $reading->recorded_at->toDateTimeString(),
+                        $reading->recorded_at->setTimezone($from->timezone)->toDateTimeString(),
                     ]);
                 }
             });

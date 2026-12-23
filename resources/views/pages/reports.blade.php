@@ -101,7 +101,7 @@
                                 {{ $report->period_end->translatedFormat('d M Y') }}
                             </td>
                             <td class="tnum px-4 py-3 text-[12px] text-mist-300">
-                                {{ $report->created_at->translatedFormat('d M Y H:i') }}
+                                {{ $report->created_at->setTimezone($boot['environment']['dam']['timezone'])->translatedFormat('d M Y H:i') }}
                             </td>
                             <td class="px-4 py-3 text-[12px] text-mist-200 uppercase">{{ $report->format }}</td>
                             <td class="px-4 py-3 text-right">
@@ -132,7 +132,7 @@
                             {{ $report->period_end->translatedFormat('d M Y') }}
                         </p>
                         <p class="tnum mt-0.5 text-[10.5px] text-mist-400">
-                            Dibuat {{ $report->created_at->translatedFormat('d M Y H:i') }}
+                            Dibuat {{ $report->created_at->setTimezone($boot['environment']['dam']['timezone'])->translatedFormat('d M Y H:i') }}
                             · {{ strtoupper($report->format) }}
                         </p>
 

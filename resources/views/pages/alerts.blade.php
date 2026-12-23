@@ -48,8 +48,8 @@
                         @php($color = config("dam.statuses.{$alert->level}.color", '#fbbf24'))
                         <tr class="align-top transition hover:bg-white/5">
                             <td class="tnum px-4 py-3 text-[12px] text-mist-200 whitespace-nowrap">
-                                {{ $alert->triggered_at->translatedFormat('d M Y') }}<br>
-                                <span class="text-mist-400">{{ $alert->triggered_at->format('H:i') }}</span>
+                                {{ $alert->triggered_at->setTimezone($boot['environment']['dam']['timezone'])->translatedFormat('d M Y') }}<br>
+                                <span class="text-mist-400">{{ $alert->triggered_at->setTimezone($boot['environment']['dam']['timezone'])->format('H:i') }}</span>
                             </td>
                             <td class="px-4 py-3">
                                 <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize"
@@ -127,7 +127,7 @@
                         <div class="min-w-0">
                             <p class="text-[13px] font-semibold text-white">{{ $alert->title }}</p>
                             <p class="tnum text-[11px] text-mist-400">
-                                {{ $alert->triggered_at->translatedFormat('d M Y') }} · {{ $alert->triggered_at->format('H:i') }}
+                                {{ $alert->triggered_at->setTimezone($boot['environment']['dam']['timezone'])->translatedFormat('d M Y') }} · {{ $alert->triggered_at->setTimezone($boot['environment']['dam']['timezone'])->format('H:i') }}
                             </p>
                         </div>
                         <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize"
