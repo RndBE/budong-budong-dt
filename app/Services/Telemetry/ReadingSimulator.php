@@ -32,6 +32,77 @@ class ReadingSimulator
     /** Rain drives level, inflow, seepage, turbidity and pore pressure alike. */
     private const WET_SEASON_MONTHS = [11, 12, 1, 2, 3, 4];
 
+    /**
+     * Parameters that are one quantity seen twice, and whose wave they ride.
+     *
+     * Every metric is seeded by its own name, which is right for two different
+     * things and wrong for the same one: the reservoir rose nine centimetres
+     * while its volume fell by three million cubic metres, and the siren's copy
+     * of the downstream level was not the downstream level.
+     */
+    private const KIN = [
+        'storage_volume' => 'awlr-hulu:water_level',
+        'pool_level' => 'awlr-hulu:water_level',
+        'source_value' => 'awlr-hilir:water_level',
+        'awlr-hilir:discharge' => 'awgc-01:discharge',
+        'awlr-hulu:water_depth' => 'awlr-hulu:water_level',
+        'awlr-hulu:raw_reading' => 'awlr-hulu:water_level',
+        'awlr-hilir:water_depth' => 'awlr-hilir:water_level',
+        'awlr-hilir:raw_reading' => 'awlr-hilir:water_level',
+        'awlr-bendungan:water_depth' => 'awlr-bendungan:water_level',
+        'awlr-bendungan:raw_reading' => 'awlr-bendungan:water_level',
+        'avwr-01:piezo_level' => 'avwr-01:pore_pressure',
+        'avwr-01:water_column' => 'avwr-01:pore_pressure',
+        'notch_head' => 'v-notch:seepage_flow',
+        'illuminance' => 'awr-01:solar_radiation',
+    ];
+
+    /*
+    | How each part of the dam moves with the rest of it.
+    |
+    | A storm: hours to build up, hours to drain away again, and the
+    | millimetres that push it all the way. Then the long swing of the season,
+    | which they share: hours each of them runs behind the reservoir. The river
+    | leads, the gates follow the level, and the water inside the embankment
+    | comes last.
+    */
+    private const RUNOFF = [2.0, 14.0, 60.0, -36.0];
+
+    private const RESERVOIR = [9.0, 66.0, 110.0, 0.0];
+
+    private const SPILLWAY = [4.0, 30.0, 75.0, 4.0];
+
+    private const SEEPAGE = [6.0, 48.0, 150.0, 10.0];
+
+    private const GROUND = [12.0, 80.0, 150.0, 20.0];
+
+    /** By parameter, or `station:parameter` where the same name means another water. */
+    private const RESPONSE = [
+        'inflow' => self::RUNOFF,
+        'turbidity' => self::RUNOFF,
+        'sediment_load' => self::RUNOFF,
+        'conductivity' => self::RUNOFF,
+        'ph' => self::RUNOFF,
+        'dissolved_oxygen' => self::RUNOFF,
+        'awlr-bendungan:water_level' => self::RUNOFF,
+        'awlr-hilir:water_level' => self::SPILLWAY,
+        'outflow' => self::SPILLWAY,
+        'discharge' => self::SPILLWAY,
+        'water_level' => self::RESERVOIR,
+        'head_over_crest' => self::RESERVOIR,
+        'seepage_flow' => self::SEEPAGE,
+        'seepage_turbidity' => self::SEEPAGE,
+        'pore_pressure' => self::GROUND,
+        'piezo_level' => self::GROUND,
+        'well_level' => self::GROUND,
+        'frequency_raw' => self::GROUND,
+        'displacement_h' => self::GROUND,
+        'sediment_depth' => self::GROUND,
+    ];
+
+    /** A storm further back than this has drained out of everything above. */
+    private const MEMORY_DAYS = 14;
+
     /** How long a gate takes to travel its whole stroke, in minutes. */
     private const GATE_TRAVEL = 4.0;
 
@@ -40,6 +111,23 @@ class ReadingSimulator
 
     /** Each leaf's full stroke in centimetres, from its marker. */
     private array $strokes = [];
+
+    /**
+     * Rolling rain totals by timestamp.
+     *
+     * Every parameter of every station asks for the same one at the same
+     * moment, and it is forty-eight samples to add up: without this, seeding
+     * a month spent nine tenths of its time re-adding the same rain.
+     *
+     * @var array<int, float>
+     */
+    private array $rainTotals = [];
+
+    /** @var array<string, list<array{0: float, 1: float}>> middle and millimetres of the last storms, by day */
+    private array $storms = [];
+
+    /** @var array<string, float> answers of `soak()`, for the same reason as the totals above */
+    private array $soaked = [];
 
     /**
      * Write readings for every metric of a station across a time window.
@@ -148,10 +236,7 @@ class ReadingSimulator
     ): float {
         $seed = $station->code.':hoist'.$gate.':'.$phase;
         $jitter = $this->wave($seed, $at, 23);
-        $order = $this->order($station, $gate, $at);
-        $hauling = $order
-            && $order->issued_at->diffInSeconds($at) / 60 < self::GATE_TRAVEL
-            && $order->issued_at->lessThanOrEqualTo($at);
+        $hauling = $this->hauling($station, $gate, $at);
 
         // A little more when the leaf is loaded, which it is when the reservoir
         // is up: the water is pushing on what the hoist has to lift.
@@ -159,6 +244,41 @@ class ReadingSimulator
         $balance = [1.0, 0.965, 1.028][$phase] ?? 1.0;
 
         return max(0.0, $load * $balance + ($hauling ? 0.45 : 0.05) * $jitter);
+    }
+
+    /** Is this leaf still travelling to an order? */
+    private function hauling(SensorStation $station, int $gate, CarbonImmutable $at): bool
+    {
+        // `order()` only answers with one that was already standing.
+        $order = $this->order($station, $gate, $at);
+
+        return $order !== null && $order->issued_at->diffInSeconds($at) / 60 < self::GATE_TRAVEL;
+    }
+
+    /**
+     * What the three leaves are doing, as the panel words it: 0 shut, 1 moving,
+     * 2 open. Read off the leaves themselves — a status of its own said
+     * "Tertutup" above three gates standing a fifth open.
+     */
+    private function gateState(SensorStation $station, CarbonImmutable $at, float $wetness): float
+    {
+        $open = false;
+
+        foreach ([1, 2, 3] as $gate) {
+            if ($this->hauling($station, $gate, $at)) {
+                return 1.0;
+            }
+
+            $open = $open || $this->gate($station, $gate, $at, $wetness) > 0.5;
+        }
+
+        return $open ? 2.0 : 0.0;
+    }
+
+    /** A gauge standing in the river rather than in the reservoir. */
+    private function onRiver(SensorStation $station): bool
+    {
+        return in_array($station->code, ['awlr-hilir', 'awlr-bendungan'], true);
     }
 
     /** What the controller is asking of a gate: the order, or the flood. */
@@ -174,9 +294,8 @@ class ReadingSimulator
     /** The automatic schedule, before anybody overrode it. */
     private function gateAuto(SensorStation $station, int $gate, CarbonImmutable $at, float $wetness): float
     {
-        $seed = $station->code.':gate'.$gate;
-        $slow = $this->wave($seed.':slow', $at, 9 * 1440);
-        $fast = $this->wave($seed.':fast', $at, 300);
+        $slow = $this->season($at, self::SPILLWAY[3] + 3 * $gate);
+        $fast = $this->wave($station->code.':gate'.$gate.':fast', $at, 300);
 
         // The middle leaf leads, the flanking pair follow — the usual way a
         // three-bay spillway is worked so the chute is loaded evenly.
@@ -258,22 +377,40 @@ class ReadingSimulator
 
     public function value(SensorStation $station, SensorMetric $metric, CarbonImmutable $at): float
     {
+        /*
+        | The clock the sun and the afternoon storms keep. Readings are stored
+        | in UTC, and taking the hour from that put noon at eight in the
+        | evening here: no light at eleven in the morning, the warmest hour
+        | after dark.
+        */
+        $at = $at->setTimezone($station->dam->timezone);
+
         $seed = $station->code.':'.$metric->key;
+        $seed = self::KIN[$seed] ?? self::KIN[$metric->key] ?? $seed;
         $diurnal = sin(($at->hour * 60 + $at->minute) / 1440 * M_PI * 2 - M_PI / 2);
         $rainNow = $this->rainIntensity($at);
         $rain24h = $this->rainfall24h($at);
-        $wetness = min(1.0, $rain24h / 60);          // 0..1 catchment response
-        $slow = $this->wave($seed.':slow', $at, 9 * 1440);
+        $response = $this->response($seed, $metric->key);
+        // 0..1: what the rain has done to this part of the dam by now. The
+        // weather itself and the boxes standing in it go by the last day.
+        $wetness = $response ? $this->soak($at, $response) : min(1.0, $rain24h / 60);
+        $slow = $response ? $this->season($at, $response[3]) : $this->swing($seed, $at);
         $fast = $this->wave($seed.':fast', $at, 300);
-        $jitter = $this->wave($seed.':jitter', $at, 45) * 0.4 + $this->wave($seed.':jitter2', $at, 17) * 0.2;
+        // What a sensor adds of its own. Two short waves drew a neat zigzag
+        // through every 24-hour chart; noise has no period to see.
+        $jitter = 0.6 * ($this->hashUnit("{$at->getTimestamp()}:{$seed}") + $this->hashUnit("{$seed}:{$at->getTimestamp()}") - 1);
 
         return match ($metric->key) {
-            'water_level' => $station->type === 'water_level' && str_contains($station->code, 'hilir')
+            'water_level' => $this->onRiver($station)
                 ? 27.30 + 0.18 * $slow + 0.5 * $wetness + 0.03 * $jitter
                 : 93.70 + 0.32 * $slow + 0.65 * $wetness + 0.012 * $jitter,
             'inflow' => max(1.5, 9.5 + 3.2 * $slow + 34 * $wetness + 1.2 * $jitter),
-            'outflow', 'discharge' => max(2.0, 24.0 + 4.5 * $slow + 18 * $wetness + 1.5 * $fast),
-            'storage_volume' => 58.0 + 5.5 * $slow + 6 * $wetness,
+            // About a cubic metre a second for each centimetre the three gates
+            // stand open, so shut gates pass next to nothing. Downstream carries
+            // what the spillway let go, plus a little of its own.
+            'outflow', 'discharge' => max(2.0, 17.7 + 8.7 * $slow + 39.3 * $wetness + $fast) * ($this->onRiver($station) ? 1.04 : 1.0),
+            // The level above times the 281 ha it stands on.
+            'storage_volume' => 58.0 + 2.81 * (0.32 * $slow + 0.65 * $wetness),
             /*
             | The three leaves each answer for themselves; the station-wide
             | figure is what the three of them come to together. Their waves
@@ -350,18 +487,21 @@ class ReadingSimulator
 
             // AWLR: depth above the sensor, the raw millimetres it reports, and
             // whether it is reporting them cleanly.
-            'water_depth' => $station->type === 'water_level' && str_contains($station->code, 'hilir')
-                ? max(0.15, 1.35 + 0.18 * $slow + 1.6 * $wetness)
+            'water_depth' => $this->onRiver($station)
+                ? max(0.15, 1.35 + 0.18 * $slow + 0.5 * $wetness)
                 : max(0.5, 8.6 + 0.32 * $slow + 0.65 * $wetness),
-            'raw_reading' => $station->type === 'water_level' && str_contains($station->code, 'hilir')
-                ? round(1350 + 180 * $slow + 1600 * $wetness)
+            'raw_reading' => $this->onRiver($station)
+                ? round(1350 + 180 * $slow + 500 * $wetness)
                 : round(8600 + 320 * $slow + 650 * $wetness),
             'sensor_status' => $wetness > 0.85 && $fast > 0.7 ? 1.0 : 0.0,
 
-            'pore_pressure' => 238 + 7.5 * $slow + 26 * $wetness + 1.5 * $jitter,
-            'piezo_level' => 88.4 + 0.45 * $slow + 0.9 * $wetness + 0.05 * $jitter,
-            'water_column' => 12.6 + 0.5 * $slow + 1.2 * $wetness,
-            'well_level' => 84.8 + 0.4 * $slow + 0.8 * $wetness + 0.04 * $jitter,
+            // One instrument, three ways to say it: a metre more water in the
+            // borehole is a metre more level and 9.81 kPa more pressure, and
+            // the core never moves by more than the reservoir against it.
+            'pore_pressure' => 238 + 9.81 * (0.2 * $slow + 0.45 * $wetness + 0.03 * $jitter),
+            'piezo_level' => 88.4 + 0.2 * $slow + 0.45 * $wetness + 0.03 * $jitter,
+            'water_column' => 12.6 + 0.2 * $slow + 0.45 * $wetness + 0.03 * $jitter,
+            'well_level' => 85.6 + 0.15 * $slow + 0.35 * $wetness + 0.03 * $jitter,
 
             'seepage_flow' => max(0.6, 11.8 + 1.9 * $slow + 7.5 * $wetness + 0.6 * $jitter),
             'seepage_turbidity' => max(0.2, 3.4 + 1.1 * $slow + 9 * $wetness),
@@ -408,8 +548,8 @@ class ReadingSimulator
             // AWGC: the level it works against, the target it was given, and
             // the machinery that has to get there.
             'pool_level' => 93.70 + 0.32 * $slow + 0.65 * $wetness + 0.012 * $jitter,
-            'motor_status' => abs($fast) > 0.55 ? 1.0 : 0.0,
-            'gate_status' => $wetness > 0.35 ? (abs($fast) > 0.55 ? 1.0 : 2.0) : 0.0,
+            'motor_status' => $this->gateState($station, $at, $wetness) === 1.0 ? 1.0 : 0.0,
+            'gate_status' => $this->gateState($station, $at, $wetness),
 
             'battery_voltage' => 12.9 + 0.42 * max(0.0, $diurnal) - 0.25 * $wetness + 0.05 * $jitter,
             'signal_strength' => -68 + 5 * $slow + 2.5 * $jitter - 4 * $wetness,
@@ -424,22 +564,120 @@ class ReadingSimulator
         };
     }
 
-    /** Rain in mm/hour for the given moment. */
-    public function rainIntensity(CarbonImmutable $at): float
+    /**
+     * The pace a parameter moves at, or null when it goes by the weather alone.
+     *
+     * @return array{0: float, 1: float, 2: float, 3: float}|null
+     */
+    private function response(string $seed, string $key): ?array
     {
-        $dayKey = $at->format('Y-m-d');
-        $seasonal = in_array((int) $at->month, self::WET_SEASON_MONTHS, true) ? 1.0 : 0.45;
+        // A copy of another parameter answers at the pace of the original.
+        return self::RESPONSE[$seed] ?? self::RESPONSE[substr($seed, strpos($seed, ':') + 1)]
+            ?? (preg_match('/^(gate|motor)_/', $key) ? self::SPILLWAY : null);
+    }
 
-        $roll = $this->hashUnit($dayKey.':rain');
-        if ($roll > 0.35 + 0.35 * $seasonal) {
-            return 0.0; // dry day
+    /** The slow swing of the season, as it stood in the reservoir so many hours ago. */
+    private function season(CarbonImmutable $at, float $hoursBehind): float
+    {
+        return $this->swing('awlr-hulu:water_level', $at, $hoursBehind * 60);
+    }
+
+    /**
+     * A drift over days, in [-1, 1]. Three periods that never line up again:
+     * with one, every crest was the same height to the hundredth.
+     */
+    private function swing(string $seed, CarbonImmutable $at, float $behind = 0.0): float
+    {
+        return 0.6 * $this->wave($seed.':slow', $at, 9 * 1440, $behind)
+            + 0.25 * $this->wave($seed.':drift', $at, 5.3 * 1440, $behind)
+            + 0.15 * $this->wave($seed.':season', $at, 23 * 1440, $behind);
+    }
+
+    /**
+     * How far the rain of the last two weeks has worked through, 0 to 1.
+     *
+     * Rain that falls in an hour does not reach a reservoir within the hour,
+     * and it is not gone again exactly a day later. Read straight off the
+     * rolling 24-hour total, the level fell a quarter of a metre between two
+     * samples: seven hundred thousand cubic metres, out of a spillway passing
+     * twenty a second. Here every storm climbs and drains on a curve of its
+     * own, and a wet week adds up.
+     *
+     * @param  array{0: float, 1: float, 2: float, 3: float}  $response
+     */
+    private function soak(CarbonImmutable $at, array $response): float
+    {
+        [$rise, $fall, $full] = $response;
+        $now = $at->getTimestamp();
+
+        if (! isset($this->soaked["{$now}:{$rise}"])) {
+            $curve = fn (float $hours) => exp(-$hours / $fall) - exp(-$hours / $rise);
+            $peak = $curve(log($fall / $rise) * $fall * $rise / ($fall - $rise));
+            $total = 0.0;
+
+            foreach ($this->recentStorms($at) as [$middle, $millimetres]) {
+                $total += $millimetres * max(0.0, $curve(max(0.0, ($now - $middle) / 3600))) / $peak;
+            }
+
+            $this->soaked["{$now}:{$rise}"] = min(1.0, $total / $full);
+        }
+
+        return $this->soaked["{$now}:{$rise}"];
+    }
+
+    /** @return list<array{0: float, 1: float}> the middle of each storm in unix time, and what it dropped in mm */
+    private function recentStorms(CarbonImmutable $at): array
+    {
+        $today = $at->format('Y-m-d');
+
+        if (! isset($this->storms[$today])) {
+            $this->storms[$today] = [];
+
+            for ($back = 0; $back < self::MEMORY_DAYS; $back++) {
+                $day = $at->startOfDay()->subDays($back);
+
+                if ($storm = $this->storm($day)) {
+                    [$start, $duration, $peak] = $storm;
+                    $this->storms[$today][] = [$day->getTimestamp() + ($start + $duration / 2) * 3600, $peak * $duration / 2];
+                }
+            }
+        }
+
+        return $this->storms[$today];
+    }
+
+    /**
+     * The one burst of rain a day may hold.
+     *
+     * @return array{0: float, 1: float, 2: float}|null start hour, hours, peak mm/hour; null on a dry day
+     */
+    private function storm(CarbonImmutable $day): ?array
+    {
+        $dayKey = $day->format('Y-m-d');
+        $seasonal = in_array((int) $day->month, self::WET_SEASON_MONTHS, true) ? 1.0 : 0.45;
+
+        if ($this->hashUnit($dayKey.':rain') > 0.35 + 0.35 * $seasonal) {
+            return null;
         }
 
         // Convective rain: short afternoon/evening bursts.
-        $startHour = 11 + 8 * $this->hashUnit($dayKey.':start');
-        $duration = 0.8 + 2.6 * $this->hashUnit($dayKey.':duration');
-        $peak = (2.5 + 26 * $this->hashUnit($dayKey.':peak')) * $seasonal;
+        return [
+            11 + 8 * $this->hashUnit($dayKey.':start'),
+            0.8 + 2.6 * $this->hashUnit($dayKey.':duration'),
+            (2.5 + 26 * $this->hashUnit($dayKey.':peak')) * $seasonal,
+        ];
+    }
 
+    /** Rain in mm/hour for the given moment. */
+    public function rainIntensity(CarbonImmutable $at): float
+    {
+        $storm = $this->storm($at);
+
+        if ($storm === null) {
+            return 0.0;
+        }
+
+        [$startHour, $duration, $peak] = $storm;
         $hour = $at->hour + $at->minute / 60;
         $offset = ($hour - $startHour) / $duration;
 
@@ -453,6 +691,11 @@ class ReadingSimulator
     /** Rolling 24-hour rainfall total in mm. */
     public function rainfall24h(CarbonImmutable $at): float
     {
+        return $this->rainTotals[$at->getTimestamp()] ??= $this->addRain($at);
+    }
+
+    private function addRain(CarbonImmutable $at): float
+    {
         $total = 0.0;
 
         for ($i = 0; $i < 48; $i++) {
@@ -463,10 +706,10 @@ class ReadingSimulator
     }
 
     /** Smooth deterministic oscillator in [-1, 1]. */
-    private function wave(string $seed, CarbonImmutable $at, float $periodMinutes): float
+    private function wave(string $seed, CarbonImmutable $at, float $periodMinutes, float $behind = 0.0): float
     {
         $phase = $this->hashUnit($seed) * M_PI * 2;
-        $minutes = $at->getTimestamp() / 60;
+        $minutes = $at->getTimestamp() / 60 - $behind;
 
         return sin($minutes / $periodMinutes * M_PI * 2 + $phase);
     }

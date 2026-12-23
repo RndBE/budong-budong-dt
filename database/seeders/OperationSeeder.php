@@ -6,16 +6,18 @@ use App\Models\Alert;
 use App\Models\Dam;
 use App\Models\MaintenanceMessage;
 use App\Models\MaintenanceTask;
+use App\Models\SensorReading;
 use App\Models\SensorStation;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\AlertEvaluator;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Collection;
 
 /**
- * Operational context around the readings: the two standing warnings shown in
- * the reference dashboard, a maintenance backlog, and display preferences.
+ * Operational context around the readings: the warnings they would have
+ * raised, a maintenance backlog, and display preferences.
  */
 class OperationSeeder extends Seeder
 {
@@ -26,50 +28,20 @@ class OperationSeeder extends Seeder
     public function run(): void
     {
         $dam = Dam::query()->where('code', 'budong-budong')->firstOrFail();
-        $stations = SensorStation::query()->where('dam_id', $dam->id)->get()->keyBy('code');
+        $stations = SensorStation::query()->where('dam_id', $dam->id)->with('metrics')->get()->keyBy('code');
         $now = CarbonImmutable::now($dam->timezone);
+
+        /*
+        | Clock times are written the way the control room says them, then
+        | stored in UTC like every other moment. Saved as they stood they came
+        | back eight hours late, so a fresh install opened on warnings that had
+        | not happened yet. One that is still ahead of us belongs to yesterday.
+        */
+        $at = fn (CarbonImmutable $moment) => ($moment > $now ? $moment->subDay() : $moment)->utc();
 
         Alert::query()->where('dam_id', $dam->id)->delete();
 
-        Alert::query()->create([
-            'dam_id' => $dam->id,
-            'sensor_station_id' => $stations['awr-01']->id,
-            'level' => 'waspada',
-            'category' => 'hidrologi',
-            'title' => 'Waspada Curah Hujan',
-            'message' => 'Curah hujan > 50 mm dalam 24 jam pada pos AWR-01. Tingkatkan pemantauan inflow dan siapkan operasi pintu.',
-            'metric_key' => 'rainfall_24h',
-            'value' => 56.4,
-            'threshold' => 50,
-            'triggered_at' => $now->subHours(2)->setTime(8, 45),
-        ]);
-
-        Alert::query()->create([
-            'dam_id' => $dam->id,
-            'sensor_station_id' => $stations['awlr-hulu']->id,
-            'level' => 'waspada',
-            'category' => 'hidrologi',
-            'title' => 'Perubahan Muka Air Cepat',
-            'message' => 'Perubahan muka air > 0,5 m dalam 1 jam. Verifikasi bacaan radar dengan papan duga manual.',
-            'metric_key' => 'water_level',
-            'value' => 0.54,
-            'threshold' => 0.5,
-            'triggered_at' => $now->subHours(3)->setTime(7, 30),
-        ]);
-
-        Alert::query()->create([
-            'dam_id' => $dam->id,
-            'sensor_station_id' => $stations['v-notch']->id,
-            'level' => 'waspada',
-            'category' => 'geoteknik',
-            'title' => 'Debit Rembesan Naik',
-            'message' => 'Debit rembesan V-notch naik 18% dibanding rata-rata 7 hari, kekeruhan masih normal.',
-            'metric_key' => 'seepage_flow',
-            'value' => 15.2,
-            'threshold' => 14.5,
-            'triggered_at' => $now->subDay()->setTime(21, 10),
-            'resolved_at' => $now->subHours(9),
-        ]);
+        $this->seedAlertHistory($stations);
 
         MaintenanceTask::query()->where('dam_id', $dam->id)->delete();
 
@@ -97,8 +69,8 @@ class OperationSeeder extends Seeder
                 'priority' => $task['priority'],
                 'assignee' => $task['assignee'],
                 'scheduled_for' => $scheduled->toDateString(),
-                'started_at' => in_array($task['status'], ['berjalan', 'selesai'], true) ? $scheduled->setTime(8, 0) : null,
-                'completed_at' => $task['status'] === 'selesai' ? $scheduled->setTime(11, 30) : null,
+                'started_at' => in_array($task['status'], ['berjalan', 'selesai'], true) ? $at($scheduled->setTime(8, 0)) : null,
+                'completed_at' => $task['status'] === 'selesai' ? $at($scheduled->setTime(11, 30)) : null,
                 'notes' => $task['status'] === 'tertunda' ? 'Menunggu suku cadang housing dari gudang pusat.' : null,
             ]);
         }
@@ -111,6 +83,49 @@ class OperationSeeder extends Seeder
 
         // Raise any alert the seeded readings actually justify.
         $this->evaluator->evaluateAll($dam->id);
+    }
+
+    /**
+     * The warnings of the seeded month, read off its own readings.
+     *
+     * Written by hand they contradicted the charts beside them: 56 mm of rain
+     * this morning, over a gauge that had been dry for two days. A spell above
+     * the threshold is one warning until it has stayed below for half a day,
+     * because a value resting on its limit crosses it a dozen times.
+     *
+     * @param  Collection<string, SensorStation>  $stations
+     */
+    private function seedAlertHistory(Collection $stations): void
+    {
+        $newest = SensorReading::query()->max('recorded_at');
+
+        foreach ($stations as $station) {
+            foreach ($station->metrics as $metric) {
+                // One damp night fogs every logger box at once, which is
+                // sixteen warnings about the weather.
+                if ($metric->warning_threshold === null || $metric->states || str_starts_with($metric->key, 'logger_')) {
+                    continue;
+                }
+
+                $spells = SensorReading::query()
+                    ->where('sensor_station_id', $station->id)
+                    ->where('metric_key', $metric->key)
+                    ->where('value', '>=', $metric->warning_threshold)
+                    ->orderBy('recorded_at')
+                    ->get()
+                    ->chunkWhile(fn (SensorReading $reading, int $key, Collection $spell) => $spell->last()->recorded_at->diffInHours($reading->recorded_at) <= 12);
+
+                foreach ($spells as $spell) {
+                    $last = $spell->last()->recorded_at;
+
+                    Alert::query()->create($this->evaluator->describe($station, $metric, $spell->max('value')) + [
+                        'triggered_at' => $spell->first()->recorded_at,
+                        // Still standing when the readings end: left open.
+                        'resolved_at' => $last->equalTo($newest) ? null : $last->addHour(),
+                    ]);
+                }
+            }
+        }
     }
 
     /**
@@ -146,7 +161,7 @@ class OperationSeeder extends Seeder
 
             foreach ($lines as [$role, $body, $hoursAgo]) {
                 $author = $role === 'operator' ? $operator : $desk;
-                $at = $now->subHours($hoursAgo);
+                $at = $now->subHours($hoursAgo)->utc();
                 $last = $at;
 
                 MaintenanceMessage::query()->create([
